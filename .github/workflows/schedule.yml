@@ -1,0 +1,98 @@
+name: Crypto Market Intelligence Schedule
+
+on:
+  schedule:
+    # 08:30 EAT (05:30 UTC) — Morning Brief (1 Gemini call)
+    - cron: "30 5 * * *"
+    # 12:30 EAT (09:30 UTC) — Market Pulse (0 Gemini calls)
+    - cron: "30 9 * * *"
+    # 16:00 EAT (13:00 UTC) — News Radar (1 Gemini call)
+    - cron: "0 13 * * *"
+    # 20:00 EAT (17:00 UTC) — Evening Recap (1 Gemini call)
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Agent mode to run"
+        required: true
+        default: "pulse"
+        type: choice
+        options:
+          - pulse
+          - morning
+          - news
+          - evening
+      dry_run:
+        description: "Run without posting to Telegram"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -e . --no-deps
+
+      - name: Determine run mode
+        id: select_mode
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MODE="${{ inputs.mode }}"
+          else
+            case "${{ github.event.schedule }}" in
+              "30 5 * * *") MODE="morning" ;;
+              "30 9 * * *") MODE="pulse" ;;
+              "0 13 * * *") MODE="news" ;;
+              "0 17 * * *") MODE="evening" ;;
+              *) MODE="pulse" ;;
+            esac
+          fi
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Crypto Agent
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          MAX_DAILY_GEMINI_CALLS: ${{ vars.MAX_DAILY_GEMINI_CALLS || '4' }}
+          CTA_LABEL: ${{ secrets.CTA_LABEL }}
+          CTA_URL: ${{ secrets.CTA_URL }}
+          CTA2_LABEL: ${{ secrets.CTA2_LABEL }}
+          CTA2_URL: ${{ secrets.CTA2_URL }}
+        run: |
+          EXTRA=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            EXTRA="--dry-run"
+          fi
+          python -m crypto_agent.runner --mode "${{ steps.select_mode.outputs.mode }}" ${EXTRA}
+
+      - name: Commit updated SQLite state
+        shell: bash
+        run: |
+          if [ -f data/state.db ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/state.db
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update agent state [skip ci]"
+              git push
+            fi
+          fi
