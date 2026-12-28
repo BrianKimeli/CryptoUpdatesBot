@@ -1,4 +1,4 @@
-"""Lightweight async Telegram publisher with HTML formatting and inline CTA buttons."""
+"""Lightweight async Telegram publisher with punchy, non-redundant HTML captions."""
 
 from __future__ import annotations
 
@@ -19,12 +19,14 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_CAPTION_LIMIT = 1024
 _ALLOWED_TAG_RE = re.compile(r"&lt;(/?(?:b|i))&gt;", re.IGNORECASE)
+_BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _ANY_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _sanitize_summary_html(text: str) -> str:
-    """Escape everything except Telegram-safe <b> and <i> tags."""
-    escaped = html.escape(text or "")
+def _sanitize_html(text: str) -> str:
+    """Convert <br> to newlines and escape everything except Telegram-safe <b> and <i> tags."""
+    normalized = _BR_TAG_RE.sub("\n", text or "")
+    escaped = html.escape(normalized)
     return _ALLOWED_TAG_RE.sub(r"<\1>", escaped)
 
 
@@ -32,44 +34,35 @@ def _strip_tags(text: str) -> str:
     return _ANY_TAG_RE.sub("", text or "")
 
 
-def _format_coin_line(market: MarketSnapshot) -> str:
-    parts: list[str] = []
-    for coin in market.coins[:4]:
-        sign = "+" if coin.change_24h_pct >= 0 else ""
-        price = f"${coin.price_usd:,.0f}" if coin.price_usd >= 1000 else f"${coin.price_usd:,.2f}"
-        parts.append(f"<b>{html.escape(coin.symbol.upper())}</b> {price} ({sign}{coin.change_24h_pct:.1f}%)")
-    return " • ".join(parts)
-
-
 def format_pulse_html(market: MarketSnapshot, channel_handle: str) -> str:
-    """Format a zero-token Market Pulse message in Telegram HTML."""
-    lines = [
-        f"<b>📊 MARKET PULSE — {html.escape(channel_handle)}</b>",
-        "",
-    ]
-    if market.coins:
-        for coin in market.coins:
-            arrow = "🟢" if coin.change_24h_pct >= 0 else "🔴"
-            sign = "+" if coin.change_24h_pct >= 0 else ""
-            price = f"${coin.price_usd:,.2f}" if coin.price_usd >= 1 else f"${coin.price_usd:,.4f}"
-            lines.append(f"{arrow} <b>{html.escape(coin.symbol.upper())}</b>: {price}  ({sign}{coin.change_24h_pct:.2f}%)")
+    """Format a punchy zero-token Market Pulse caption without fluff."""
+    mover = market.top_mover()
+    if mover is not None:
+        sign = "+" if mover.change_24h_pct >= 0 else ""
+        verb = "leading" if mover.change_24h_pct >= 0 else "lagging"
+        hook = f"<b>{html.escape(mover.symbol)} is {verb} the board at {sign}{mover.change_24h_pct:.2f}% over the last 24h.</b>"
     else:
-        lines.append("Live price feed temporarily unavailable.")
+        hook = f"<b>Quick market check — {html.escape(channel_handle)}</b>"
 
+    lines = [hook, ""]
     if market.fear_greed is not None:
         fg = market.fear_greed
         delta_txt = ""
         if fg.delta != 0:
             dsign = "+" if fg.delta > 0 else ""
             delta_txt = f" ({dsign}{fg.delta} vs yesterday)"
-        lines.extend(
-            [
-                "",
-                f"🧭 <b>Fear &amp; Greed:</b> {fg.value}/100 ({html.escape(fg.classification)}){html.escape(delta_txt)}",
-            ]
-        )
+        lines.append(f"Fear &amp; Greed sits at <b>{fg.value}/100 ({html.escape(fg.classification)})</b>{html.escape(delta_txt)}.")
+    else:
+        lines.append("Live 7-day trend snapshot attached above.")
 
-    lines.extend(["", "<i>Not financial advice.</i>"])
+    lines.extend(
+        [
+            "",
+            "💬 <i>Are you stepping in here or staying on the sidelines?</i>",
+            "",
+            "<i>NFA</i>",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -79,38 +72,37 @@ def format_ai_post_html(
     source_items: list[NewsItem],
     mode: str,
 ) -> str:
-    """Format an AI-generated CryptoPost cleanly for Telegram photo caption (<= 1024 chars)."""
-    badge = {
-        "morning": "MORNING BRIEF",
-        "news": "NEWS RADAR",
-        "evening": "EVENING RECAP",
-    }.get(mode.lower(), "MARKET UPDATE")
+    """Format a sharp, human Telegram caption that complements — not repeats — the card."""
+    hook = f"<b>{html.escape(post.hook.strip())}</b>"
+    body = _sanitize_html(post.body.strip())
+    prompt = f"💬 <i>{html.escape(post.engagement_prompt.strip())}</i>"
 
-    header = f"<b>{badge}: {html.escape(post.headline)}</b>"
-    summary = _sanitize_summary_html(post.summary)
-    takeaways = "\n".join(f"• {html.escape(t)}" for t in post.key_takeaways)
-    ticker = _format_coin_line(market)
+    # Only add a tiny 2-coin context line on 'news' mode (morning/evening cards already show prices)
+    context_line = ""
+    if mode.lower() == "news" and len(market.coins) >= 2:
+        parts = []
+        for c in market.coins[:2]:
+            sign = "+" if c.change_24h_pct >= 0 else ""
+            price = f"${c.price_usd:,.0f}" if c.price_usd >= 1000 else f"${c.price_usd:,.2f}"
+            parts.append(f"{html.escape(c.symbol.upper())} {price} ({sign}{c.change_24h_pct:.1f}%)")
+        context_line = " • ".join(parts)
 
-    footer_parts: list[str] = []
     if source_items:
-        footer_parts.append(f"<b>Source:</b> {html.escape(source_items[0].source)}")
-    footer_parts.append("<i>Not financial advice.</i>")
-    footer = "\n".join(footer_parts)
+        footer = f"Source: {html.escape(source_items[0].source)} • <i>NFA</i>"
+    else:
+        footer = "<i>NFA</i>"
 
-    blocks = [header, "", summary]
-    if takeaways:
-        blocks.extend(["", "<b>Key Takeaways</b>", takeaways])
-    if ticker:
-        blocks.extend(["", ticker])
-    blocks.extend(["", footer])
+    blocks = [hook, "", body]
+    if context_line:
+        blocks.extend(["", context_line])
+    blocks.extend(["", prompt, "", footer])
 
     text = "\n".join(blocks)
     if len(text) <= TELEGRAM_CAPTION_LIMIT - 24:
         return text
 
-    # Compact fallback without breaking HTML tags
-    plain_summary = html.escape(_strip_tags(post.summary)[:320].rstrip() + "...")
-    compact = "\n".join([header, "", plain_summary, "", footer])
+    compact_body = html.escape(_strip_tags(post.body)[:320].rstrip() + "...")
+    compact = "\n".join([hook, "", compact_body, "", prompt, "", footer])
     if len(compact) <= TELEGRAM_CAPTION_LIMIT - 24:
         return compact
     return compact[: TELEGRAM_CAPTION_LIMIT - 27].rstrip() + "..."

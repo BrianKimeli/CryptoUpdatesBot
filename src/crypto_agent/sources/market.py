@@ -22,6 +22,7 @@ class CoinQuote:
     price_usd: float
     change_24h_pct: float
     volume_24h_usd: float
+    sparkline_7d: list[float] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -94,7 +95,7 @@ async def fetch_market_snapshot(coin_ids: list[str]) -> MarketSnapshot:
                 "vs_currency": "usd",
                 "ids": ",".join(coin_ids),
                 "order": "market_cap_desc",
-                "sparkline": "false",
+                "sparkline": "true",
                 "price_change_percentage": "24h",
             },
         )
@@ -110,6 +111,14 @@ async def fetch_market_snapshot(coin_ids: list[str]) -> MarketSnapshot:
             if not isinstance(item, dict):
                 continue
             try:
+                raw_spark = (item.get("sparkline_in_7d") or {}).get("price") or []
+                sparkline: list[float] = []
+                if isinstance(raw_spark, list):
+                    for pt in raw_spark:
+                        try:
+                            sparkline.append(float(pt))
+                        except (TypeError, ValueError):
+                            continue
                 snapshot.coins.append(
                     CoinQuote(
                         symbol=str(item.get("symbol", "")).upper(),
@@ -117,6 +126,7 @@ async def fetch_market_snapshot(coin_ids: list[str]) -> MarketSnapshot:
                         price_usd=float(item.get("current_price") or 0.0),
                         change_24h_pct=float(item.get("price_change_percentage_24h") or 0.0),
                         volume_24h_usd=float(item.get("total_volume") or 0.0),
+                        sparkline_7d=sparkline,
                     )
                 )
             except (TypeError, ValueError):

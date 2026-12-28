@@ -1,4 +1,4 @@
-"""Single-call structured post generator using google-genai Interactions API."""
+"""Single-call structured post generator with a sharp, human crypto-editor voice."""
 
 from __future__ import annotations
 
@@ -18,42 +18,60 @@ logger = logging.getLogger(__name__)
 
 MODE_INSTRUCTIONS: dict[str, str] = {
     "morning": (
-        "Write a crisp Morning Market Brief covering overnight price action, "
-        "sentiment shift, and what traders should watch today."
+        "Mode: Morning open. Give readers a 30-second wake-up read on what actually moved "
+        "overnight and the one story worth watching today. Keep it brisk and human — no fluff."
     ),
     "news": (
-        "Write a focused News Radar deep dive explaining the single most important "
-        "story below and why it matters for crypto markets."
+        "Mode: Breaking take. Pick the single most interesting or surprising story from the list "
+        "below (ignore boring corporate PR). Lead with the punchline, explain why holders should "
+        "care, and drop one sharp observation."
     ),
     "evening": (
-        "Write a concise Evening Recap summarizing the day's key moves, "
-        "narrative takeaway, and momentum heading into the next session."
+        "Mode: Evening wrap. Call out who won and who lagged today, tie it to the mood of the "
+        "market in plain English, and leave readers thinking about tomorrow's setup."
     ),
 }
 
 SYSTEM_PROMPT = (
-    "You are an institutional-grade crypto market analyst writing for a Telegram channel. "
-    "Be sharp, factual, balanced, and concise. Never invent prices, percentages, or news facts "
-    "beyond the context provided. Never give financial advice or promise returns. "
-    "Use only plain text or Telegram-safe HTML tags (<b>, <i>) inside 'summary'. "
-    "Do not include raw URLs in 'summary' or 'key_takeaways'."
+    "You are a sharp, grounded crypto editor running a fast-growing Telegram channel. "
+    "Write like a smart human texting another trader — direct, punchy, curious, slightly witty, "
+    "and easy to forward to a group chat.\n"
+    "Rules:\n"
+    "- NEVER invent prices, percentages, or facts not in the provided context.\n"
+    "- NEVER give financial advice or promise returns.\n"
+    "- Use short, crisp sentences and real numbers from the context.\n"
+    "- BANNED AI clichés (do not use these words): amid, amidst, underscores, highlights, "
+    "evolving, notable, landscape, delve, poised, navigate, testament, multifaceted, bolster, "
+    "cautious optimism, key developments, shifting dynamics, persistent caution.\n"
+    "- Inside 'body', use only plain text or Telegram-safe <b> and <i> tags. No raw URLs."
 )
 
 
 class CryptoPost(BaseModel):
     """Structured JSON output returned by Gemini in a single API call."""
 
-    headline: str = Field(description="Punchy 6-12 word headline without emojis.")
-    summary: str = Field(
-        description="2-3 concise paragraphs in Telegram-safe HTML (<b>, <i> only). Under 550 chars."
+    headline: str = Field(
+        description="Punchy 5-9 word magazine-style headline for the visual card. No emojis."
     )
-    key_takeaways: list[str] = Field(
-        min_length=2,
-        max_length=3,
-        description="2-3 short, actionable market takeaways without URLs.",
+    big_stat: str = Field(
+        description="Short 2-4 word visual badge for the card, e.g. '$86M HACK', 'FEAR AT 16', 'BTC +3.4%'."
     )
-    primary_topic: str = Field(description="Main asset or theme, e.g. Bitcoin, DeFi, Regulation.")
-    card_subtitle: str = Field(description="Short 5-8 word subtitle for the visual market card.")
+    hook: str = Field(
+        description="One scroll-stopping opening line (under 120 chars) using a real number, contrast, or tension."
+    )
+    body: str = Field(
+        description="Crisp, conversational take (2-4 short lines or tight '• ' bullets, under 420 chars). Only <b>/<i> allowed."
+    )
+    engagement_prompt: str = Field(
+        description="One short, natural question or debate prompt (under 90 chars) to spark reactions and forwards."
+    )
+    primary_topic: str = Field(
+        description="Main asset or theme, e.g. Bitcoin, Solana, Security, Regulation."
+    )
+    source_index: int = Field(
+        default=1,
+        description="1-based index of the single news candidate you focused on most (1 if no news list).",
+    )
 
 
 def _extract_token_usage(interaction: Any) -> tuple[int, int]:
@@ -87,7 +105,7 @@ def build_prompt(
     """Build a compact prompt from pre-fetched market and news context."""
     mode_desc = MODE_INSTRUCTIONS.get(mode, MODE_INSTRUCTIONS["news"])
     lines = [
-        f"Task: {mode_desc}",
+        mode_desc,
         "",
         "Live Market Snapshot:",
         market.format_compact_summary(),
@@ -95,7 +113,7 @@ def build_prompt(
 
     if news_items:
         lines.append("")
-        lines.append("Unseen News Candidates (use only facts present here):")
+        lines.append("Unseen News Candidates (stick strictly to facts here):")
         for idx, item in enumerate(news_items, start=1):
             lines.append(f"{idx}. [{item.source}] {item.title}")
             if item.summary:
@@ -104,7 +122,7 @@ def build_prompt(
     if recent_topics:
         lines.append("")
         lines.append(
-            f"Avoid repeating these recently covered primary topics if possible: {', '.join(recent_topics)}"
+            f"Recently covered (pick something fresher if possible): {', '.join(recent_topics)}"
         )
 
     return "\n".join(lines)
@@ -152,8 +170,8 @@ def generate_post(
                     "schema": schema,
                 },
                 generation_config={
-                    "temperature": 0.6,
-                    "max_output_tokens": 700,
+                    "temperature": 0.75,
+                    "max_output_tokens": 650,
                 },
             )
             in_tok, out_tok = _extract_token_usage(interaction)

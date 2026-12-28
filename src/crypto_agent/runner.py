@@ -10,7 +10,7 @@ import logging
 from crypto_agent.ai.writer import generate_post
 from crypto_agent.config import RSS_FEEDS, TRACKED_COINS, Settings
 from crypto_agent.sources.market import fetch_market_snapshot
-from crypto_agent.sources.news import fetch_unseen_news
+from crypto_agent.sources.news import fetch_article_image_bytes, fetch_unseen_news
 from crypto_agent.storage import StateStore
 from crypto_agent.telegram.publisher import (
     build_reply_markup,
@@ -53,17 +53,17 @@ async def run_mode(mode: str, dry_run: bool, settings: Settings, store: StateSto
         mover = market.top_mover()
         if mover is not None:
             sign = "+" if mover.change_24h_pct >= 0 else ""
-            headline = f"{mover.symbol} Leads Market at {sign}{mover.change_24h_pct:.2f}%"
-            subtitle = "Zero-token snapshot from live market feeds"
+            headline = f"{mover.symbol} Moves {sign}{mover.change_24h_pct:.2f}% in 24h"
+            big_stat = f"{mover.symbol} {sign}{mover.change_24h_pct:.1f}%"
         else:
-            headline = "Live Crypto Market Snapshot"
-            subtitle = "Prices and market overview"
+            headline = "Live Crypto Market Check"
+            big_stat = "LIVE"
 
         render_market_card(
             market=market,
             mode="pulse",
             headline=headline,
-            subtitle=subtitle,
+            big_stat=big_stat,
             channel_handle=settings.telegram_channel_id,
             output_path=card_path,
         )
@@ -74,16 +74,31 @@ async def run_mode(mode: str, dry_run: bool, settings: Settings, store: StateSto
         logger.info("Published pulse post (message_id=%s, gemini_calls=0).", msg_id)
         return
 
+    primary_source = None
+    if news_items:
+        idx = max(0, min(len(news_items) - 1, post.source_index - 1))
+        primary_source = news_items[idx]
+    article_image_bytes = None
+    if mode == "news" and primary_source is not None:
+        article_image_bytes = await fetch_article_image_bytes(primary_source)
+        logger.info(
+            "News cover photo %s for %s.",
+            "loaded" if article_image_bytes else "unavailable (using editorial fallback)",
+            primary_source.source,
+        )
+
     render_market_card(
         market=market,
         mode=mode,
         headline=post.headline,
-        subtitle=post.card_subtitle,
+        big_stat=post.big_stat,
+        source_name=primary_source.source if primary_source else "",
         channel_handle=settings.telegram_channel_id,
         output_path=card_path,
+        article_image_bytes=article_image_bytes,
     )
-    html_text = format_ai_post_html(post, market, news_items, mode)
-    primary_source = news_items[0] if news_items else None
+    ordered_sources = [primary_source] if primary_source is not None else []
+    html_text = format_ai_post_html(post, market, ordered_sources, mode)
     reply_markup = build_reply_markup(settings, primary_source=primary_source)
     msg_id = await publish_post(settings, html_text, card_path, reply_markup, dry_run=dry_run)
 
